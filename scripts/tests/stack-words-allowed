@@ -1,6 +1,0 @@
-# Exceptions to stack-words (RP-030), one per line: <path> | <word> | <reason>
-.claude/skills/design-craft/web-interface-guidelines.md | React | a reference read only on a web stack (ADR-0013)
-.claude/skills/design-craft/web-interface-guidelines.md | Tailwind | a reference read only on a web stack (ADR-0013)
-scripts/tests/run.sh | npm | fixture: test repos with a package manager, and the planted hit of the stack-word test
-scripts/tests/run.sh | yarn | fixture: test repos with a package manager, and the planted hit of the stack-word test
-scripts/tests/run.sh | Next.js | fixture: the planted hit of the stack-word test
