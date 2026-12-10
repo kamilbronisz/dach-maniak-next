@@ -1,0 +1,53 @@
+name: Bug
+description: Something does not work as expected. Format - .claude/rules/github-writing.md
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Describe the problem in plain language. Add an `area:<x>` label. Agent details go in the last field."
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens
+      description: What you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: provenance
+    attributes:
+      label: Provenance
+      description: Who reported this bug.
+      options:
+        - human
+        - agent
+    validations:
+      required: true
+  - type: textarea
+    id: agent_context
+    attributes:
+      label: Agent context
+      description: For agents. Keep the details block so it stays collapsed.
+      value: |
+        <details><summary>Agent context</summary>
+
+        - Suspected area/files:
+        - Failing test (once written):
+        - Chain: specs/<slug>/spec.md · AC-
+        - Follow-ups:
+
+        </details>
+    validations:
+      required: false

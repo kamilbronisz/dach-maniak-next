@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Which night_stop kinds does a branch touch? (RP-018) No model involved.
+# The list lives in factory/project-owner.yaml under `night_stop:`, one flow-style line per kind:
+#   - { kind: money, paths: [src/pay/**, billing.txt] }
+# A kind with `paths: []` is judged by the reviewer only (it has no path to match). The merge-base's copy of
+# the yaml judges when it has one, so a branch cannot shorten the list that judges it; else the branch's own.
+#
+# Usage: ./scripts/stop-list [--base <ref>] [<ref>]     (<ref> default HEAD; --base default: trunk)
+# stdout: `stop <kind>: <path>` per hit and per file, then exit 1; or `none`, exit 0;
+#         `unknown: <why>`, exit 3 (no yaml, no night_stop block, no merge-base, not a git repo).
+#         A caller counts exit 3 as a hit.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/lib/factory.sh"
+
+base=""; ref=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) [ $# -ge 2 ] || die "--base needs a ref"; base="$2"; shift ;;
+    -*) die "unknown argument: $1" ;;
+    *) ref="$1" ;;
+  esac
+  shift
+done
+unknown() { echo "unknown: $1"; exit 3; }
+enter_repo || unknown "not inside a git repository"
+ref="${ref:-HEAD}"
+git rev-parse -q --verify "$ref^{commit}" >/dev/null 2>&1 || unknown "no such ref: $ref"
+mb="$(merge_base "$ref" "$base")" || unknown "no merge-base with ${base:-trunk}"
+
+if git cat-file -e "$mb:factory/project-owner.yaml" 2>/dev/null; then yaml="$(git show "$mb:factory/project-owner.yaml")"
+elif git cat-file -e "$ref:factory/project-owner.yaml" 2>/dev/null; then yaml="$(git show "$ref:factory/project-owner.yaml")"
+else unknown "no factory/project-owner.yaml"; fi
+printf '%s\n' "$yaml" | grep -q '^night_stop:' || unknown "no night_stop block in factory/project-owner.yaml"
+
+# kind<TAB>glob, one per path, from the night_stop block.
+pairs="$(printf '%s\n' "$yaml" | awk '
+  /^night_stop:/ { on = 1; next }
+  on && /^[^[:space:]#-]/ { on = 0 }
+  on && /kind:/ && /paths:/ {
+    line = $0
+    k = line; sub(/.*kind:[[:space:]]*/, "", k); sub(/[[:space:]]*,.*/, "", k); gsub(/["'\'']/, "", k)
+    p = line; sub(/.*paths:[[:space:]]*\[/, "", p); sub(/\].*/, "", p)
+    n = split(p, a, ",")
+    for (i = 1; i <= n; i++) { g = a[i]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", g); gsub(/^["'\'']|["'\'']$/, "", g); if (g != "") print k "\t" g }
+  }')"
+
+hits=""
+while IFS="$(printf '\t')" read -r kind glob; do
+  [ -n "$kind" ] || continue
+  files="$(git diff --no-renames --name-only "$mb" "$ref" -- ":(glob)$glob")" || unknown "could not read the diff of $ref"
+  [ -n "$files" ] || continue
+  hits="$hits$(printf '%s\n' "$files" | sed "s#^#stop $kind: #")
+"
+done <<EOF_PAIRS
+$pairs
+EOF_PAIRS
+hits="$(printf '%s' "$hits" | sed '/^$/d' | sort -u)"
+if [ -z "$hits" ]; then echo none; exit 0; fi
+printf '%s\n' "$hits"
+exit 1

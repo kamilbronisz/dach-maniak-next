@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Stack adapter for end-to-end tests on the running app: replace this stub when the stack is chosen.
+# Contract (ADR-0017, ADR-0018, docs/research/2026-11-04-qa-agent-draft.md part A):
+#   ./scripts/e2e [--slug <s>] [--ac AC-n]... [--area <x>]... [--repeat <n>]  run tests filtered by tags <slug>:AC-n / area:<x>;
+#     --repeat runs each matched test n times and exits 1 if any run fails. Retries are always 0; no runner config raises them.
+#   ./scripts/e2e --list | doctor | snapshot <route|deeplink>
+#   ./scripts/e2e screenshot <route|deeplink> [--state <name>]  writes a PNG to .e2e/screens/ and prints its path.
+#   exit 0 = pass, 1 = test failed, 2 = environment error, 3 = not configured, 4 = filter matched no test.
+#   One line per test, then a summary line; evidence in .e2e/ (gitignored). Owns app start and stop.
+#   Test accounts are dedicated and least-privilege, never a real user's. Secrets come from env or a gitignored file,
+#   are never printed, and tokens are masked in output and .e2e/. The browser or device reaches only 127.0.0.1 and
+#   the staging hosts listed here; everything else is blocked at the route level.
+echo "no e2e adapter configured"
+exit 3

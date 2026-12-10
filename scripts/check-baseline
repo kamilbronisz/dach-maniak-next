@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Baseline check: when ./scripts/check fails, says without a model whether the failure is new on this
+# branch or was already there. It reruns the same check on the merge-base with trunk, in a throwaway
+# git worktree, and removes that worktree again, also on failure or interrupt.
+#
+# Usage: ./scripts/check-baseline [--base <ref>] [--head-output <file>] [--max-seconds <n>] [--fresh]
+#   --base <ref>          compare with this ref instead of trunk (trunk: origin's default branch, else main)
+#   --head-output <file>  the caller just saw ./scripts/check fail here and saved its output; do not run it again
+#   --max-seconds <n>     give up on the merge-base check after n seconds (verdict: unknown)
+#   --fresh               rerun the merge-base check even when it is known to pass there
+#
+# stdout: exactly one line. Exit code:
+#   pass               0   ./scripts/check passes here
+#   fail new           1   fails here, passes on the merge-base: this branch broke it
+#   fail pre-existing  2   fails here and on the merge-base with the same output (or nothing differs from it)
+#   unknown: <why>     3   cannot tell: not a git repo, no merge-base, no scripts/check there, timed out
+#   fail unclear       4   fails here and on the merge-base, with different output. A new failure may hide
+#                          behind an old one, or the merge-base failed for another reason (for example
+#                          dependencies that a fresh worktree does not have). Compare the two saved outputs.
+# Only "pass" and "fail pre-existing" may let a gate through. stderr says where both outputs were saved.
+#
+# "The same output" means: equal as sets of lines once what differs between two runs of one failure is
+# taken out (the two checkout paths, colour codes, durations, dates and clock times). Anything else that
+# differs, a count in a summary line included, gives "fail unclear". That is on purpose: a wrong
+# "pre-existing" lets broken work through, a wrong "unclear" costs one comparison.
+# A pass on a merge-base commit is remembered in the git directory; a failure never is, so one flaky or
+# offline run cannot decide later answers. ./scripts/check must work in a fresh worktree.
+# The caller's working tree is never changed: no stash, no checkout.
+#
+# A branch cannot weaken the check that judges it (RP-020): when the diff from the merge-base touches the
+# stack adapter (scripts/check, scripts/format, scripts/e2e), a branch whose own check passes is judged
+# again with the merge-base's copy of scripts/check, run on the branch's committed files in a throwaway
+# worktree. The merge-base's copy decides; the branch's own copy must pass as well. stderr then says
+# "adapter changed: judged with the merge-base's scripts/check". Uncommitted changes are not in that run.
+set -u
+. "$(dirname "$0")/lib/factory.sh"
+
+base=""; head_output=""; fresh=no; max=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) [ $# -ge 2 ] || die "--base needs a ref"; base="$2"; shift ;;
+    --head-output) [ $# -ge 2 ] && [ -f "$2" ] || die "--head-output needs a file"; head_output="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift ;;
+    --max-seconds) [ $# -ge 2 ] && echo "$2" | grep -Eq '^[0-9]+$' || die "--max-seconds needs a number"; max="$2"; shift ;;
+    --fresh) fresh=yes ;;
+    *) die "unknown argument: $1" ;;
+  esac
+  shift
+done
+unknown() { echo "unknown: $1"; exit 3; }
+
+came_from="$PWD"
+enter_repo || unknown "not inside a git repository"
+[ -x scripts/check ] || unknown "no executable scripts/check"
+root="$(pwd -P)"
+store="$(git rev-parse --git-common-dir)/factory-baseline"
+mkdir -p "$store" 2>/dev/null || store=""
+
+tmp=""; child=""; came_from_head=""
+stop_child() {
+  [ -n "$child" ] || return 0
+  # The check runs in its own process group, so its children go with it.
+  kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null
+  child=""
+}
+cleanup() {
+  stop_child
+  if [ -n "$tmp" ]; then
+    git worktree remove --force "$tmp/base" >/dev/null 2>&1
+    git worktree remove --force "$tmp/head" >/dev/null 2>&1
+    rm -rf "$tmp"
+    git worktree prune >/dev/null 2>&1
+  fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-baseline.XXXXXX")" || unknown "no temp directory"
+
+# normalised <file> <path to hide>...: the lines of a check output without what differs between two runs.
+normalised() {
+  local f="$1" esc; shift
+  esc="$(printf '\033')"
+  HIDE="$(printf '%s\n' "$@")" LC_ALL=C awk '
+    BEGIN { n = split(ENVIRON["HIDE"], hide, "\n") }
+    {
+      for (i = 1; i <= n; i++) if (hide[i] != "") while ((at = index($0, hide[i])) > 0) $0 = substr($0, 1, at - 1) "<root>" substr($0, at + length(hide[i]))
+      print
+    }' "$f" | LC_ALL=C sed -E \
+      -e "s/${esc}\\[[0-9;]*[A-Za-z]//g" \
+      -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:.,+Z-]*)?/<date>/g' \
+      -e 's/[0-9]{1,2}:[0-9]{2}:[0-9]{2}([.,][0-9]+)?/<time>/g' \
+      -e 's/[0-9]+(\.[0-9]+)? ?(ms|us|ns|s|sec|secs|seconds|m|min|mins|minutes)([^[:alnum:]]|$)/<time>\3/g' \
+      -e 's/[[:space:]]+$//' -e '/^$/d' | LC_ALL=C sort -u
+}
+
+if [ -z "$head_output" ]; then
+  head_output="$tmp/head.out"
+  if ./scripts/check > "$head_output" 2>&1; then
+    # The branch's own check passes. If the branch changed the adapter, the merge-base's copy must pass too.
+    mb0="$(merge_base HEAD "$base")" || mb0=""
+    if [ -n "$mb0" ] && git diff --name-only "$mb0" -- scripts/check scripts/format scripts/e2e 2>/dev/null | grep -q . \
+       && git cat-file -e "$mb0:scripts/check" 2>/dev/null; then
+      echo "adapter changed: judged with the merge-base's scripts/check" >&2
+      if git worktree add --detach "$tmp/head" HEAD >/dev/null 2>&1; then
+        git show "$mb0:scripts/check" > "$tmp/head/scripts/check" && chmod +x "$tmp/head/scripts/check"
+        head_tree="$(cd "$tmp/head" && pwd -P)"
+        if ( cd "$tmp/head" && env -u CLAUDE_PROJECT_DIR ./scripts/check ) > "$head_output" 2>&1; then echo "pass"; exit 0; fi
+        came_from_head="$head_tree"
+      else
+        unknown "could not create the worktree for the adapter judgement"
+      fi
+    else
+      echo "pass"; exit 0
+    fi
+  fi
+fi
+if [ -n "$store" ]; then cp "$head_output" "$store/head.out" 2>/dev/null && echo "output here: $store/head.out" >&2; fi
+
+mb="$(merge_base HEAD "$base")" || unknown "no merge-base with ${base:-trunk}"
+if [ "$mb" = "$(git rev-parse HEAD)" ] && [ -z "$(git status --porcelain)" ]; then
+  echo "fail pre-existing"; exit 2   # nothing differs from the merge-base
+fi
+if [ "$fresh" = no ] && [ -n "$store" ] && [ -e "$store/pass-$mb" ]; then
+  echo "the check is known to pass on the merge-base $mb" >&2
+  echo "fail new"; exit 1
+fi
+
+git worktree add --detach "$tmp/base" "$mb" >/dev/null 2>&1 || unknown "could not create the baseline worktree"
+[ -x "$tmp/base/scripts/check" ] || unknown "no scripts/check on the merge-base $mb"
+base_path="$(cd "$tmp/base" && pwd -P)"
+# In the background and in its own process group (set -m), so a signal or the time limit is handled at
+# once and takes the check's children with it.
+set -m
+( cd "$tmp/base" && exec env -u CLAUDE_PROJECT_DIR ./scripts/check ) > "$tmp/base.out" 2>&1 &
+child=$!
+set +m
+ticks=0; timed_out=no
+while kill -0 "$child" 2>/dev/null; do
+  if [ "$max" -gt 0 ] && [ "$ticks" -ge $((max * 5)) ]; then timed_out=yes; stop_child; break; fi
+  sleep 0.2; ticks=$((ticks + 1))
+done
+if [ "$timed_out" = yes ]; then unknown "the check on the merge-base took longer than $max s"; fi
+wait "$child" 2>/dev/null; rc=$?
+child=""
+
+if [ "$rc" = 0 ]; then
+  if [ -n "$store" ]; then : > "$store/.pass-$mb.$$" && mv -f "$store/.pass-$mb.$$" "$store/pass-$mb"; fi   # atomic
+  echo "fail new"; exit 1
+fi
+if [ -n "$store" ]; then
+  cp "$tmp/base.out" "$store/.base.out.$$" && mv -f "$store/.base.out.$$" "$store/base.out" \
+    && echo "output on the merge-base $mb: $store/base.out" >&2
+fi
+normalised "$head_output" "$root" "$came_from" "${CLAUDE_PROJECT_DIR:-}" "${came_from_head:-}" > "$tmp/head.norm"
+normalised "$tmp/base.out" "$base_path" "$tmp/base" > "$tmp/base.norm"
+if cmp -s "$tmp/head.norm" "$tmp/base.norm"; then echo "fail pre-existing"; exit 2; fi
+echo "fail unclear"; exit 4

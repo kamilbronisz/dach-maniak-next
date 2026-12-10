@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stack adapter: replace this stub when the stack is chosen.
+# Contract: exit 0 = OK, non-zero = failure, output explains why.
+# ponytail: stub passes so the Stop hook does not loop before a stack exists.
+echo "no stack adapter configured"
+exit 0

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Is this intent, spec or design accepted by the Project Owner, and unchanged since? Anyone may run it.
+#
+# Usage: ./scripts/accept-check [--ref <commit>] <file>...
+#   --ref <commit>   read the files from that commit (paths from the top of the repo), not from the working tree
+# One line per file; the exit code is the worst result:
+#   accepted <file>                0   accepted with ./scripts/accept and not edited since
+#   void <file> (...)              1   edited after acceptance: the PO accepts it again
+#   not accepted <file> (...)      2   proposed, no Status line, or "accepted" written without the command
+#   exit 3                             wrong usage or no such file
+#
+# What this proves and what it does not: the hash shows that the text is the text that was accepted.
+# It does not show who wrote the Status line. The line and the hash have no secret in them, so anything
+# that can write the file can write a valid line. ./scripts/accept and the accept-guard hook keep agents
+# from doing that by accident; they are a guard, not a lock. The lock is an approval that GitHub records
+# under the PO's own account, once agents work under an identity of their own (RP-014, second stage).
+set -u
+. "$(dirname "$0")/lib/factory.sh"
+
+ref=""
+if [ "${1:-}" = "--ref" ]; then [ $# -ge 2 ] || die "--ref needs a commit"; ref="$2"; shift 2; fi
+[ $# -ge 1 ] || die "usage: accept-check [--ref <commit>] <file>..."
+tmp=""
+if [ -n "$ref" ]; then
+  enter_repo || die "not inside a git repository"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/accept-check.XXXXXX")" || die "no temp file"
+  trap 'rm -f "$tmp"' EXIT
+  for f in "$@"; do git cat-file -e "$ref:$f" 2>/dev/null || die "no such file in $ref: $f"; done
+else
+  for f in "$@"; do [ -f "$f" ] || die "no such file: $f"; done
+fi
+worst=0
+for name in "$@"; do
+  f="$name"
+  if [ -n "$ref" ]; then git show "$ref:$name" > "$tmp" || die "could not read $name in $ref"; f="$tmp"; fi
+  n="$(status_line "$f")"
+  status="$(awk -v n="$n" 'NR == n' "$f")"
+  recorded="$(printf '%s' "$status" | sed -n 's/^Status:[[:space:]]*accepted (.*hash:\([0-9a-f]\{16\}\)).*/\1/p')"
+  if [ -n "$recorded" ]; then
+    if [ "$recorded" = "$(content_hash "$f")" ]; then
+      echo "accepted $name"
+    else
+      echo "void $name (edited after acceptance; the PO runs ./scripts/accept again)"; [ "$worst" -lt 1 ] && worst=1
+    fi
+  else
+    case "$status" in
+      "Status: accepted"*) echo "not accepted $name (accepted in words only; the PO runs ./scripts/accept)" ;;
+      "") echo "not accepted $name (no Status line)" ;;
+      *) echo "not accepted $name" ;;
+    esac
+    worst=2
+  fi
+done
+exit $worst

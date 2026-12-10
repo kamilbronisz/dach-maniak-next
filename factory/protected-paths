@@ -1,0 +1,13 @@
+# RP-020: a branch that changes any of these is marked ready only by the PO (./scripts/verdict ready refuses it
+# for agents). One glob per line, # for comments. A product adds the config files its check reads (lint, test)
+# when its stack is chosen.
+.claude/**
+CLAUDE.md
+REVIEW.md
+factory/**
+scripts/**
+.github/**
+# Q-042 A (PO in session, 2026-11-17): ADRs and the factory goal steer every later agent, so they wait for the PO
+# (ADR-0021: an agent never merges a branch that changes a protected path).
+docs/adr/**
+docs/goal.md
